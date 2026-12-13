@@ -1,0 +1,80 @@
+"""Offline checks. Requires Python 3 and the Docker Compose CLI, no daemon."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'install.sh'
+source = SCRIPT.read_text().split("<<'PYTHON'\n", 1)[1].split('\nPYTHON\n', 1)[0]
+installer = {'__name__': 'installer'}
+exec(compile(source, str(SCRIPT), 'exec'), installer)
+
+
+class Installer(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.state = dict(role='panel', panel='panel.example.org', sub='sub.example.org',
+                          external=False, address='node.example.org', port=2222)
+
+    def test_plans(self):
+        for args in (['panel','--domain','panel.example.org'],
+                     ['panel','--domain','panel.example.org','--sub','sub.example.org'],
+                     ['panel','--domain','panel.example.org','--external-proxy'], ['node']):
+            subprocess.run(['bash', SCRIPT, *args, '--plan'], check=True, capture_output=True)
+
+    def test_invalid_inputs(self):
+        for args in (['panel','--domain','panel.example.org','--sub','panel.example.org'],
+                     ['panel','--domain','https://bad.example.org'],
+                     ['node','--shape','eth0;bad'], ['node','--port','65536']):
+            self.assertNotEqual(subprocess.run(['bash', SCRIPT, *args, '--plan'],
+                                               capture_output=True).returncode, 0)
+
+    def test_bootstrap(self):
+        installer['panel_files'](self.root, self.state)
+        created=[]
+        def fake(path,data=None,token=None,service=False):
+            if data is not None:
+                created.append(path)
+            if path=='tokens':
+                self.assertNotIn('*',data['scopes'])
+                return {'token':'test.jwt.token'}
+            if path=='nodes':
+                return dict(data,uuid='node-1') if data else []
+            if path=='auth/status':
+                return {'isRegisterAllowed':not created}
+            return {'auth/register':{'accessToken':'admin'}, 'config-profiles':{'configProfiles':[{'uuid':'p'}]},
+                    'config-profiles/p/inbounds':{'inbounds':[{'uuid':'i','port':1234,'activeSquads':['a']}]},
+                    'hosts':[], 'keygen':{'secretKey':'a'*64}}.get(path,{})
+        with patch.dict(installer, api=fake):
+            installer['bootstrap'](self.root, self.state)
+            files={p:p.read_bytes() for p in self.root.iterdir()}
+            installer['bootstrap'](self.root, self.state)
+            self.assertEqual(files,{p:p.read_bytes() for p in self.root.iterdir()})
+        self.assertEqual(created,['auth/register','tokens','nodes','hosts'])
+        self.assertTrue(all(p.stat().st_mode & 0o077 == 0 for p in files))
+        self.assertNotIn('test.jwt.token',(self.root/'.env').read_text())
+        self.assertEqual(json.loads((self.root/'node.json').read_text())['NODE_PORT'],2222)
+
+    def test_existing_database(self):
+        with patch.dict(installer, run=lambda *a,**kw:'remnawave-db-data'):
+            with self.assertRaises(ValueError):
+                installer['preflight'](self.state)
+
+    def test_pull_denied(self):
+        installer['panel_files'](self.root,self.state)
+        built=[]
+        from types import SimpleNamespace
+        with patch.dict(installer, compose=lambda *a:None,
+                        build_local=lambda role,tag:built.append(role)), \
+             patch('subprocess.run',return_value=SimpleNamespace(returncode=1)):
+            installer['prepare_images'](self.root,self.state)
+        self.assertEqual(built,[installer['PANEL'],installer['SUB']])
+        installer['compose'](self.root,'config','--quiet')
+
+
+if __name__=='__main__':
+    unittest.main()

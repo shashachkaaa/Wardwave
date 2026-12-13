@@ -15,14 +15,14 @@ Wardwave Panel is the main component of Wardwave. It is used to manage users, no
 
 ## Wardwave installer
 
-For a fresh installation with Docker Compose already available, download and review the installer, then run it with your panel domain:
+Run the [installer](https://github.com/shashachkaaa/Wardwave/blob/main/install.sh) as root on a fresh Debian or Ubuntu host. Point the domain to your server and allow TCP ports 80 and 443.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/shashachkaaa/WardwaveBackend/main/install.sh -o install.sh
-bash install.sh panel.example.com
+curl -fsSL https://raw.githubusercontent.com/shashachkaaa/Wardwave/main/install.sh -o install.sh
+bash install.sh panel --domain panel.example.com
 ```
 
-This creates `/opt/wardwave` with generated credentials and starts the panel. Set up HTTPS on your reverse proxy separately. Existing installations must migrate manually.
+The installer creates the administrator, configures Caddy with HTTPS and saves initial credentials to `/opt/wardwave/admin.json`. Use `--sub sub.example.com` for a subscription page. See the [Russian installation guide](./wardwave.md) for node setup and external proxies. For existing data, follow the [migration guide](../migrate/remnawave.md).
 
 The manual steps below retain the original internal service and volume names for compatibility.
 

@@ -23,6 +23,18 @@
   </p>
 </div>
 
+## Быстрая установка Wardwave
+
+На чистом сервере Debian или Ubuntu направьте домен панели на IP сервера и откройте TCP 80 и 443. Выполните от root в пустом каталоге.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/shashachkaaa/Wardwave/main/install.sh -o install.sh && bash install.sh
+```
+
+[Установщик](install.sh) подготовит Docker, панель, PostgreSQL, Valkey, HTTPS и администратора. По запросу подключит страницу подписок и создаст первую ноду с хостом. На сервере ноды запустите тот же скрипт с полученным файлом подключения.
+
+[Параметры, установка ноды и повторный запуск](docs/install/wardwave.md) · [Миграция существующей панели](docs/migrate/remnawave.md)
+
 ## Wardwave на русском
 
 [Управление трафиком — квоты, скорость, баны и автоматизации](docs/features/traffic.md)
