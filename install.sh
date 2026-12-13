@@ -140,8 +140,11 @@ services:
       nofile: {soft: 1048576, hard: 1048576}
 """
 
-def run(*cmd, capture=False, cwd=None):
-    p = subprocess.run(cmd, check=True, cwd=cwd, text=True,
+def run(*cmd, capture=False, cwd=None, timeout=None):
+    if cmd[:2]==('docker','compose') and cmd[-1]=='caddy':
+        print('Применяю настройки Caddy…',flush=True)
+        timeout=270
+    p = subprocess.run(cmd, check=True, cwd=cwd, text=True, timeout=timeout,
                        stdout=subprocess.PIPE if capture else None)
     return p.stdout.strip() if capture else None
 
@@ -294,9 +297,10 @@ def setup_proxy(root,state):
     return 'https://'+host+path
 
 def backup_admin_reset(root):
+    print('Создаю резервную копию PostgreSQL (до 5 минут)…',flush=True)
     with tempfile.NamedTemporaryFile(dir=root) as dump:
         subprocess.run(['docker','exec','remnawave-db','pg_dump','-U','postgres',
-                        '-Fc','postgres'],stdout=dump,check=True)
+                        '-Fc','postgres'],stdout=dump,check=True,timeout=300)
         if os.fstat(dump.fileno()).st_size == 0:
             raise ValueError('Не удалось создать копию базы.')
         os.fsync(dump.fileno())
@@ -304,7 +308,20 @@ def backup_admin_reset(root):
         os.link(dump.name,target)
     print('Резервная копия базы:',target,flush=True)
 
+def reset_running_panel(root,state):
+    # A reset only needs the existing services. Never restart the database or API.
+    print('Проверяю Docker и работающую панель (до 20 секунд)…',flush=True)
+    fmt='{{index .Config.Labels "com.docker.compose.project.working_dir"}} {{.State.Running}}'
+    result=run('docker','inspect','--format',fmt,PANEL,'remnawave-db',capture=True,timeout=20)
+    if result.splitlines()!=[str(root)+' true']*2:
+        raise ValueError('Проверьте, что панель и PostgreSQL запущены из '+str(root))
+    print('Проверяю том PostgreSQL (до 20 секунд)…',flush=True)
+    run('docker','volume','inspect','remnawave-db-data',capture=True,timeout=20)
+    first_admin(root,state,('up','-d','--pull','never','--wait','--wait-timeout','240'))
+    print('Панель: https://'+state['panel'])
+
 def first_admin(root,state,up):
+    print('Запрашиваю статус регистрации у панели (до 30 секунд)…',flush=True)
     status=api('auth/status')
     reset=state.get('reset_admin',False)
     pending=root/'.registering'
@@ -638,6 +655,8 @@ def main():
             if not (root/'.initialized').exists() or state['external']:
                 parser.error('Требуется настроенная панель со встроенным Caddy.')
             state['reset_admin']=True
+            reset_running_panel(root,state)
+            return
         docker_setup()
         deploy(root,state)
         return
@@ -687,6 +706,9 @@ if __name__=='__main__':
         os.environ.pop(key,None)
     try:
         main()
+    except subprocess.TimeoutExpired as error:
+        print(f'Нет ответа за {error.timeout} с. Проверьте free -h и timeout 10 docker ps.',file=sys.stderr)
+        sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)
     except (ValueError,OSError,KeyError,TypeError,EOFError,http.client.HTTPException,subprocess.CalledProcessError) as error:

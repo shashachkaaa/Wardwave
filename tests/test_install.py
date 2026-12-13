@@ -49,6 +49,24 @@ class Installer(unittest.TestCase):
         proxy.assert_called_once()
         self.assertTrue(all(c.args==('auth/status',) for c in status.call_args_list))
 
+    def test_reset_uses_running_stack(self):
+        from unittest.mock import Mock
+        admin=Mock()
+        docker=Mock(side_effect=[(str(self.root)+' true\n')*2,'volume'])
+        with patch.dict(installer,run=docker,first_admin=admin):
+            installer['reset_running_panel'](self.root,self.state)
+        admin.assert_called_once()
+        self.assertEqual([c.args[1] for c in docker.call_args_list],['inspect','volume'])
+        self.assertTrue(all(c.kwargs['timeout']==20 for c in docker.call_args_list))
+
+    def test_reset_stops_on_wrong_project(self):
+        from unittest.mock import Mock
+        admin=Mock()
+        with patch.dict(installer,run=Mock(return_value='/other true'),first_admin=admin):
+            with self.assertRaises(ValueError):
+                installer['reset_running_panel'](self.root,self.state)
+        admin.assert_not_called()
+
     def test_reset_after_proxy_only(self):
         from unittest.mock import Mock
         (self.root/'.initialized').touch()
