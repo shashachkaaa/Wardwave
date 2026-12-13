@@ -403,6 +403,39 @@ def prepare_images(root, state):
         raise ValueError('Не удалось скачать готовые образы. Сборка на сервере отключена. '
                          'Проверьте доступ к реестру и повторите запуск.') from None
 
+def panel_diagnostics():
+    # Keep raw logs, environment variables and health response bodies private.
+    info = json.loads(run('docker','inspect','--format',
+                          '[{{json .State}},{{.RestartCount}}]',PANEL,capture=True))
+    state, restarts = info
+    health = state.get('Health', {})
+    checks = health.get('Log', [])
+    print(f"Панель: {state['Status']}, health={health.get('Status','-')}, "
+          f"перезапусков={restarts}, OOMKilled={state['OOMKilled']}",file=sys.stderr)
+    if checks:
+        print('Код последней проверки curl:',checks[-1]['ExitCode'],file=sys.stderr)
+    if state['OOMKilled']:
+        print('Docker сообщил о нехватке памяти. Проверьте free -h и лимит контейнера.',file=sys.stderr)
+    print('Свободное место на разделе /opt:',shutil.disk_usage('/opt').free//2**20,'MiB',file=sys.stderr)
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        if line.startswith(('MemTotal:', 'MemAvailable:', 'SwapFree:')):
+            print(line,file=sys.stderr)
+    logs = subprocess.run(['docker','logs','--tail','100',PANEL],stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT,text=True,errors='replace',timeout=10).stdout
+    logs = logs[logs.rfind('Starting entrypoint script...'):] if 'Starting entrypoint script...' in logs else logs
+    for marker, message in [
+        ('Database migration failed!', 'Ошибка миграции PostgreSQL'),
+        ('Database seeding failed!', 'Ошибка заполнения базы'),
+        ('Entrypoint script completed.', 'Миграции и заполнение базы завершены'),
+        ('Seeding database...', 'Начато заполнение базы'),
+        ('Migrating database...', 'Начата миграция PostgreSQL'),
+    ]:
+        if marker in logs:
+            print(message,file=sys.stderr)
+            break
+    for code in sorted(set(re.findall(r'\b(?:P[1-5]\d{3}|EACCES|ENOSPC|ECONNREFUSED|ENOMEM|ENOTFOUND|EAI_AGAIN|ERR_MODULE_NOT_FOUND)\b',logs))):
+        print('Код из журнала:',code,file=sys.stderr)
+
 def deploy(root,state):
     compose(root,'config','--quiet')
     if not (root/'.pulled').exists():
@@ -416,7 +449,16 @@ def deploy(root,state):
         return
     if (root/'.initialized').exists() and 'remnawave-db-data' not in run('docker','volume','ls','-q',capture=True).splitlines():
         raise ValueError('Том БД отсутствует. Восстановите резервную копию.')
-    compose(root,*up,PANEL)
+    try:
+        compose(root,*up,PANEL)
+    except subprocess.CalledProcessError:
+        try:
+            panel_diagnostics()
+        except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+            pass
+        raise ValueError('Панель не запустилась. Проверьте docker logs --tail 60 remnawave. '
+                         'После устранения причины повторите установку с параметром panel. '
+                         'Сохраните каталог и тома Docker.') from None
     ready(API_PORT)
     bootstrap(root,state)
     write(root/'.initialized','ok')
@@ -444,12 +486,18 @@ def main():
     parser.add_argument('--node-file',type=Path,help='Файл node.json с сервера панели')
     parser.add_argument('--shape',help='Выделенный сетевой интерфейс WardNode')
     parser.add_argument('--external-proxy',action='store_true',help='Использовать существующий HTTPS-прокси')
+    parser.add_argument('--diagnose',action='store_true',help='Показать состояние панели без изменений')
     parser.add_argument('--plan',action='store_true',help='Проверить конфигурацию без установки')
     args=parser.parse_args()
     if sys.version_info<(3,9):
         parser.error('Для установки нужен Python 3.9 или новее.')
     if not args.plan and os.geteuid()!=0:
         parser.error('Запустите от root или используйте --plan.')
+    if args.diagnose:
+        if args.role != 'panel' or args.plan:
+            parser.error('Используйте panel --diagnose')
+        panel_diagnostics()
+        return
     role=args.role or (input('Роль [panel/node, по умолчанию panel]: ').strip() or 'panel')
     if role not in ('panel','node'):
         parser.error('Допустимые роли: panel, node.')

@@ -89,6 +89,20 @@ class Installer(unittest.TestCase):
             cmd.assert_not_called()
         self.assertFalse((self.root/'.pulled').exists())
 
+    def test_private_diagnostics(self):
+        from io import StringIO
+        state = dict(Status='restarting', OOMKilled=True,
+                     Health={'Log':[dict(ExitCode=7, Output='private-response')]})
+        output = StringIO()
+        with patch.dict(installer, run=lambda *a,**kw:json.dumps([state,3])), \
+                patch('subprocess.run') as logs, patch('sys.stderr',output):
+            logs.return_value.stdout = 'Database migration failed! P1001 private-token'
+            installer['panel_diagnostics']()
+        self.assertIn('OOMKilled=True',output.getvalue())
+        self.assertIn('P1001',output.getvalue())
+        self.assertIn('curl: 7',output.getvalue())
+        self.assertNotIn('private',output.getvalue())
+
     def test_architecture(self):
         from types import SimpleNamespace
         for machine,arch in [('x86_64','amd64'),('aarch64','arm64')]:
