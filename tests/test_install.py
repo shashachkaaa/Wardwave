@@ -89,6 +89,23 @@ class Installer(unittest.TestCase):
             cmd.assert_not_called()
         self.assertFalse((self.root/'.pulled').exists())
 
+    def test_slow_panel(self):
+        from unittest.mock import Mock
+        inspect = Mock(side_effect=['running starting false 0','running unhealthy false 0',
+                                    'running healthy false 0'])
+        with patch.dict(installer,run=inspect), patch('time.sleep'), \
+                patch('time.monotonic',side_effect=[0,0,265]):
+            installer['wait_panel']()
+        self.assertEqual(inspect.call_count,3)
+
+    def test_panel_failures(self):
+        for result in ('running unhealthy false 0','exited unhealthy true 1',
+                       'running starting false 3'):
+            with patch.dict(installer,run=lambda *a,**kw:result), \
+                    patch('time.sleep') as sleep, self.assertRaises(ValueError):
+                installer['wait_panel'](timeout=0 if 'false 0' in result else 600)
+            sleep.assert_not_called()
+
     def test_private_diagnostics(self):
         from io import StringIO
         state = dict(Status='restarting', OOMKilled=True,

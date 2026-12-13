@@ -436,6 +436,27 @@ def panel_diagnostics():
     for code in sorted(set(re.findall(r'\b(?:P[1-5]\d{3}|EACCES|ENOSPC|ECONNREFUSED|ENOMEM|ENOTFOUND|EAI_AGAIN|ERR_MODULE_NOT_FOUND)\b',logs))):
         print('Код из журнала:',code,file=sys.stderr)
 
+def wait_panel(timeout=600):
+    # Compose --wait can abort on a transient unhealthy state during cold starts.
+    started = time.monotonic()
+    report = 30
+    while True:
+        status, health, oom, restarts = run(
+            'docker','inspect','--format',
+            '{{.State.Status}} {{.State.Health.Status}} {{.State.OOMKilled}} {{.RestartCount}}',
+            PANEL,capture=True).split()
+        if status == 'running' and health == 'healthy':
+            return
+        if status != 'running' or oom == 'true' or int(restarts) >= 3:
+            raise ValueError('Запуск панели прерван.')
+        elapsed = int(time.monotonic() - started)
+        if elapsed >= timeout:
+            raise ValueError('Истекло время ожидания панели.')
+        if elapsed >= report:
+            print(f'Жду готовности панели ({health}), {elapsed} из {timeout} с.',flush=True)
+            report = elapsed + 30
+        time.sleep(5)
+
 def deploy(root,state):
     compose(root,'config','--quiet')
     if not (root/'.pulled').exists():
@@ -450,13 +471,14 @@ def deploy(root,state):
     if (root/'.initialized').exists() and 'remnawave-db-data' not in run('docker','volume','ls','-q',capture=True).splitlines():
         raise ValueError('Том БД отсутствует. Восстановите резервную копию.')
     try:
-        compose(root,*up,PANEL)
-    except subprocess.CalledProcessError:
+        compose(root,'up','-d','--pull','never',PANEL)
+        wait_panel()
+    except (subprocess.CalledProcessError,ValueError):
         try:
             panel_diagnostics()
         except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
             pass
-        raise ValueError('Панель не запустилась. Проверьте docker logs --tail 60 remnawave. '
+        raise ValueError('Готовность панели не подтверждена. Проверьте docker logs --tail 60 remnawave. '
                          'После устранения причины повторите установку с параметром panel. '
                          'Сохраните каталог и тома Docker.') from None
     ready(API_PORT)
