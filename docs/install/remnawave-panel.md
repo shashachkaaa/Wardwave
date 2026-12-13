@@ -7,6 +7,8 @@ import InstallDocker from '/docs/partials/\_install_docker.md';
 
 # Wardwave Panel
 
+[Новая установка Wardwave](./wardwave.md) · [Миграция с Remnawave](../migrate/remnawave.md)
+
 Wardwave Panel is the main component of Wardwave. It is used to manage users, nodes, subscriptions, and more.
 
 <InstallDocker />

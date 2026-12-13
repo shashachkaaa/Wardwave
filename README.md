@@ -1,5 +1,5 @@
 <div align="center">
-  <a href="https://docs.rw">
+  <a href="docs/install/wardwave.md">
     <img src="https://cdn.docs.rw/logos/logo.svg" alt="Logo" width="160" height="160">
   </a>
 
@@ -9,7 +9,7 @@
     Wardwave is a fork of Remnawave for managing proxy infrastructure built on Xray-core.
     <br />
     <p align="center">
-    <a href="https://docs.rw">
+    <a href="docs/install/wardwave.md">
         <img src="https://img.shields.io/badge/Get%20Started-%E2%86%92-0969da?style=for-the-badge&labelColor=0969da&color=0969da" alt="Get Started" width="200" height="auto">
     </a>
     </p>
@@ -22,6 +22,11 @@
 
   </p>
 </div>
+
+## Wardwave на русском
+
+- [Миграция с Remnawave с сохранением данных и откатом](docs/migrate/remnawave.md)
+- [Установка новой панели Wardwave](docs/install/wardwave.md)
 
 <p align="center">
   <a href="https://github.com/remnawave/panel" target="_blank" rel="noopener noreferrer" >
