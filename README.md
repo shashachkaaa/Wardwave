@@ -25,7 +25,7 @@
 
 ## Wardwave на русском
 
-[Квоты, шейпинг, баны и автоматизации RemnaDeck](https://github.com/shashachkaaa/WardwaveBackend/tree/main/integrations/remnadeck)
+[Управление трафиком — квоты, скорость, баны и автоматизации](docs/features/traffic.md)
 
 - [Миграция с Remnawave с сохранением данных и откатом](docs/migrate/remnawave.md)
 - [Установка новой панели Wardwave](docs/install/wardwave.md)
