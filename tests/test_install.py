@@ -64,16 +64,37 @@ class Installer(unittest.TestCase):
             with self.assertRaises(ValueError):
                 installer['preflight'](self.state)
 
+    def test_resume_legacy_install(self):
+        installer['panel_files'](self.root, self.state)
+        path = self.root/'docker-compose.yml'
+        path.write_text(path.read_text().replace(installer['component_image'](installer['SUB']),
+                                                 'ghcr.io/shashachkaaa/wardwave-subscription-page:latest'))
+        before = {p:p.read_bytes() for p in self.root.iterdir() if p != path}
+        calls=[]
+        with patch.dict(installer, compose=lambda root,*args:calls.append(args)):
+            installer['prepare_images'](self.root, self.state)
+        self.assertIn(installer['component_image'](installer['SUB']),path.read_text())
+        self.assertEqual(before,{p:p.read_bytes() for p in self.root.iterdir() if p!=path})
+        self.assertEqual(calls,[('config','--quiet'),('pull','--policy','missing')])
+        installer['compose'](self.root,'config','--quiet')
+
     def test_pull_denied(self):
         installer['panel_files'](self.root,self.state)
-        built=[]
+        def fail(root,*args):
+            if args[0]=='pull':
+                raise subprocess.CalledProcessError(1,args)
+        with patch.dict(installer,compose=fail), patch('subprocess.run') as cmd:
+            with self.assertRaisesRegex(ValueError,'Сборка на сервере отключена'):
+                installer['prepare_images'](self.root,self.state)
+            cmd.assert_not_called()
+        self.assertFalse((self.root/'.pulled').exists())
+
+    def test_architecture(self):
         from types import SimpleNamespace
-        with patch.dict(installer, compose=lambda *a:None,
-                        build_local=lambda role,tag:built.append(role)), \
-             patch('subprocess.run',return_value=SimpleNamespace(returncode=1)):
-            installer['prepare_images'](self.root,self.state)
-        self.assertEqual(built,[installer['PANEL'],installer['SUB']])
-        installer['compose'](self.root,'config','--quiet')
+        for machine,arch in [('x86_64','amd64'),('aarch64','arm64')]:
+            with patch('os.uname',return_value=SimpleNamespace(machine=machine)):
+                for role in installer['COMPONENTS']:
+                    self.assertTrue(installer['component_image'](role).endswith('-'+arch))
 
 
 if __name__=='__main__':

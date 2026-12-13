@@ -233,7 +233,7 @@ SUB_PUBLIC_DOMAIN={sub or panel+'/api/sub'}
     compose += STORAGE
     if not state['external']:
         compose += '  certificates:\n  caddy-config:\n'
-    write(root/'docker-compose.yml',compose)
+    write(root/'docker-compose.yml',ready_images(compose))
 
 def node_files(root, payload, shape):
     key, port = payload['SECRET_KEY'],payload['NODE_PORT']
@@ -245,7 +245,7 @@ def node_files(root, payload, shape):
             raise ValueError('Не найден выделенный сетевой интерфейс.')
         env += f'WARD_SHAPE_INTERFACE={shape}\n'
     write(root/'.env',env)
-    write(root/'docker-compose.yml',NODE_YAML)
+    write(root/'docker-compose.yml',ready_images(NODE_YAML))
 
 def api(route, data=None, token=None, service=False):
     headers = {'X-Forwarded-Proto':'https','X-Forwarded-For':'127.0.0.1',
@@ -367,61 +367,41 @@ def https(hosts):
         time.sleep(4)
     raise ValueError('Сертификат ещё не готов для '+', '.join(pending)+'. Проверьте DNS, порты 80/443 и журнал Caddy.')
 
-SOURCES={
-    PANEL: ('wardwave-backend','WardwaveBackend','c6a65528f95d1d46c5c4dc0f123e54bb0c8d132e'),
-    SUB: ('wardwave-subscription-page','Wardwave-subscription-page','78a32aa091c4878552b42e3e19edb59eefbd42f9'),
-    NODE: ('wardnode','WardNode','a9484d3f7ce5e5135bcce386bb26c0485d805301'),
+# These images are built on native GitHub runners, never on a customer's VPS.
+COMPONENTS = {
+    SUB: ('subscription', '78a32aa091c4878552b42e3e19edb59eefbd42f9', 'wardwave-subscription-page'),
+    NODE: ('node', 'a9484d3f7ce5e5135bcce386bb26c0485d805301', 'wardnode'),
 }
 
-def build_local(role, target):
-    _,repo,commit=SOURCES[role]
-    print(f'Образ недоступен. Собираю {repo} из {commit[:7]}…',flush=True)
-    if not shutil.which('git'):
-        run('apt-get','update')
-        run('apt-get','install','-y','git','ca-certificates')
-    with tempfile.TemporaryDirectory(prefix='wardwave-build-') as tmp:
-        run('git','init','-q',cwd=tmp)
-        run('git','fetch','--depth','1',f'https://github.com/shashachkaaa/{repo}.git',commit,cwd=tmp)
-        run('git','checkout','-q','--detach',commit,cwd=tmp)
-        dockerfile='docker/Dockerfile' if role==NODE else 'Dockerfile'
-        options=[]
-        if role==SUB:
-            # Release CI normally prepares frontend/dist before building the image.
-            path=Path(tmp)/dockerfile
-            text=path.read_text()
-            marker='COPY frontend/dist/ ./frontend/'
-            if marker not in text:
-                raise ValueError('Неизвестный Dockerfile страницы подписок')
-            path.write_text("""FROM node:24.22-trixie-slim AS sub-ui
-WORKDIR /ui
-COPY frontend/ ./
-RUN npm ci && npm run start:build
-""" + text.replace(marker,'COPY --from=sub-ui /ui/dist/ ./frontend/'))
-        if role==PANEL:
-            options=['--build-arg','FRONTEND_REF=0975e187f0c807b058a91160747490695f12c308']
-        run('docker','build','-f',dockerfile,'-t',target,*options,'.',cwd=tmp)
+def component_image(role):
+    machine = os.uname().machine
+    arch = {'x86_64': 'amd64', 'amd64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(machine)
+    if not arch:
+        raise ValueError(f'Нет готового образа для {machine}. Поддерживаются amd64 и arm64.')
+    name, commit, _ = COMPONENTS[role]
+    return f'ghcr.io/shashachkaaa/wardwave-backend:{name}-{commit}-{arch}'
 
-def prepare_images(root,state):
-    if state['role']=='panel':
-        compose(root,'pull','remnawave-db','remnawave-redis',*([] if state['external'] else ['caddy']))
-        roles=[PANEL]+([SUB] if state['sub'] else [])
-    else:
-        roles=[NODE]
-    path=root/'docker-compose.yml'
-    for role in roles:
-        slug,_,commit=SOURCES[role]
-        image='ghcr.io/shashachkaaa/'+slug+':latest'
-        local='wardwave-local/'+slug+':'+commit[:12]
-        text=path.read_text()
-        if 'image: '+local in text:
-            build_local(role,local)
-            continue
-        if 'image: '+image not in text:
-            raise ValueError('Образ сервиса изменён вручную: '+role)
-        if subprocess.run(['docker','pull',image]).returncode:
-            build_local(role,local)
-            write(path,text.replace('image: '+image,'image: '+local))
-    compose(root,'config','--quiet')
+def ready_images(text):
+    for role, (_, commit, slug) in COMPONENTS.items():
+        for old in (f'ghcr.io/shashachkaaa/{slug}:latest', f'wardwave-local/{slug}:{commit[:12]}'):
+            line = '    image: ' + old + '\n'
+            if line in text:
+                text = text.replace(line, '    image: ' + component_image(role) + '\n')
+    return text
+
+def prepare_images(root, state):
+    path = root/'docker-compose.yml'
+    original = path.read_text()
+    updated = ready_images(original)
+    if updated != original:
+        # Resume interrupted pre-bootstrap installs, leaving domains and secrets intact.
+        write(path, updated)
+    compose(root, 'config', '--quiet')
+    try:
+        compose(root, 'pull', '--policy', 'missing')
+    except subprocess.CalledProcessError:
+        raise ValueError('Не удалось скачать готовые образы. Сборка на сервере отключена. '
+                         'Проверьте доступ к реестру и повторите запуск.') from None
 
 def deploy(root,state):
     compose(root,'config','--quiet')
