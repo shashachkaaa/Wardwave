@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/shashachkaaa/Wardwave/main/install.
 bash install.sh panel --domain panel.example.com
 ```
 
-The installer creates the administrator, configures Caddy with HTTPS and saves initial credentials to `/opt/wardwave/admin.json`. Use `--sub sub.example.com` for a subscription page. See the [Russian installation guide](./wardwave.md) for node setup and external proxies. For existing data, follow the [migration guide](../migrate/remnawave.md).
+Open the private HTTPS link printed by the installer and register the first administrator in your browser. Keep the terminal open. Optional provisioning asks you to sign in again without storing your password. Use `--sub sub.example.com` for a subscription page. See the [Russian installation guide](./wardwave.md) for node setup and external proxies. For existing data, follow the [migration guide](../migrate/remnawave.md).
 
 The manual steps below retain the original internal service and volume names for compatibility.
 

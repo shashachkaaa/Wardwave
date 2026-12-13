@@ -33,6 +33,55 @@ class Installer(unittest.TestCase):
             self.assertNotEqual(subprocess.run(['bash', SCRIPT, *args, '--plan'],
                                                capture_output=True).returncode, 0)
 
+    def test_browser_registration(self):
+        from unittest.mock import Mock
+        installer['panel_files'](self.root,self.state)
+        self.assertFalse((self.root/'admin.json').exists())
+        empty=dict(isRegisterAllowed=True,isLoginAllowed=False)
+        active=dict(isRegisterAllowed=False,isLoginAllowed=True)
+        status=Mock(side_effect=[empty,active,active])
+        proxy=Mock(return_value='https://panel.example.org/setup-test')
+        with patch.dict(installer,api=status,compose=Mock(),setup_proxy=proxy), patch('time.sleep'):
+            for _ in range(2):
+                installer['first_admin'](self.root,self.state,())
+        self.assertTrue((self.root/'.initialized').exists())
+        self.assertFalse((self.root/'.registering').exists())
+        proxy.assert_called_once()
+        self.assertTrue(all(c.args==('auth/status',) for c in status.call_args_list))
+
+    def test_reset_after_proxy_only(self):
+        from unittest.mock import Mock
+        (self.root/'.initialized').touch()
+        self.state['reset_admin']=True
+        active=dict(isRegisterAllowed=False,isLoginAllowed=True)
+        empty=dict(isRegisterAllowed=True,isLoginAllowed=False)
+        actions=[]
+        def proxy(*args):
+            actions.append('guard')
+            return 'https://panel.example.org/setup-test'
+        with patch.dict(installer,api=Mock(side_effect=[active,empty,active]),compose=Mock(),
+                        setup_proxy=proxy,backup_admin_reset=lambda root:actions.append("backup"),
+                        run=lambda *args:actions.append(args[-1])), patch('time.sleep'):
+            installer['first_admin'](self.root,self.state,())
+        self.assertEqual(actions,['backup','guard','cli'])
+        self.assertFalse((self.root/'.registering').exists())
+
+    def test_missing_admin_in_existing_database(self):
+        (self.root/'.initialized').touch()
+        with patch.dict(installer,api=lambda path:dict(isRegisterAllowed=True)):
+            with self.assertRaises(ValueError):
+                installer['first_admin'](self.root,self.state,())
+
+    def test_setup_proxy(self):
+        installer['panel_files'](self.root,self.state)
+        original=(self.root/'Caddyfile').read_bytes()
+        with patch.dict(installer,compose=lambda *args:None,https=lambda *args:None,
+                        run=lambda *a,**kw:'Private setup'):
+            link=installer['setup_proxy'](self.root,self.state)
+        self.assertIn(link.split('/')[-1],(self.root/'setup.Caddyfile').read_text())
+        self.assertEqual(original,(self.root/'Caddyfile').read_bytes())
+        installer['compose'](self.root,'-f','setup.yml','config','--quiet')
+
     def test_bootstrap(self):
         installer['panel_files'](self.root, self.state)
         created=[]
@@ -46,15 +95,16 @@ class Installer(unittest.TestCase):
                 return dict(data,uuid='node-1') if data else []
             if path=='auth/status':
                 return {'isRegisterAllowed':not created}
-            return {'auth/register':{'accessToken':'admin'}, 'config-profiles':{'configProfiles':[{'uuid':'p'}]},
+            return {'auth/login':{'accessToken':'admin'}, 'config-profiles':{'configProfiles':[{'uuid':'p'}]},
                     'config-profiles/p/inbounds':{'inbounds':[{'uuid':'i','port':1234,'activeSquads':['a']}]},
                     'hosts':[], 'keygen':{'secretKey':'a'*64}}.get(path,{})
-        with patch.dict(installer, api=fake):
+        with patch.dict(installer, api=fake), patch('sys.stdin.isatty',return_value=True), \
+                patch('builtins.input',return_value='owner'),patch('getpass.getpass',return_value='test'):
             installer['bootstrap'](self.root, self.state)
             files={p:p.read_bytes() for p in self.root.iterdir()}
             installer['bootstrap'](self.root, self.state)
             self.assertEqual(files,{p:p.read_bytes() for p in self.root.iterdir()})
-        self.assertEqual(created,['auth/register','tokens','nodes','hosts'])
+        self.assertEqual(created,['auth/login','tokens','nodes','hosts'])
         self.assertTrue(all(p.stat().st_mode & 0o077 == 0 for p in files))
         self.assertNotIn('test.jwt.token',(self.root/'.env').read_text())
         self.assertEqual(json.loads((self.root/'node.json').read_text())['NODE_PORT'],2222)

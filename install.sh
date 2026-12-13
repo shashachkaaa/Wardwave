@@ -217,7 +217,6 @@ PANEL_DOMAIN={panel}
 FRONT_END_DOMAIN=https://{panel}
 SUB_PUBLIC_DOMAIN={sub or panel+'/api/sub'}
 """)
-    write(root/'admin.json',json.dumps({'username':'admin','password':'Aa1'+secrets.token_hex(24)})+'\n')
     compose = PANEL_YAML
     sites = [(panel,'remnawave:3000')]
     if sub:
@@ -264,18 +263,105 @@ def api(route, data=None, token=None, service=False):
     finally:
         conn.close()
 
-def bootstrap(root,state):
+def setup_proxy(root,state):
+    host=domain(state['panel'])
+    original=(root/'Caddyfile').read_text()
+    prefix=host+' {\n\treverse_proxy remnawave:3000 {'
+    if not original.startswith(prefix):
+        raise ValueError('Изменён Caddyfile. Проверьте конфигурацию вручную.')
+    key=secrets.token_hex(32)
+    path='/setup-'+key
+    guard=f"""    route {{
+        handle {path} {{
+            header Set-Cookie "__Host-wwsetup={key}; Path=/; Secure; HttpOnly; SameSite=Lax"
+            header Cache-Control "no-store"
+            header Referrer-Policy "no-referrer"
+            header Location /
+            respond 303
+        }}
+        @locked not header Cookie *__Host-wwsetup={key}*
+        respond @locked "Private setup" 403
+    }}
+"""
+    write(root/'setup.Caddyfile',original.replace(host+' {\n',host+' {\n'+guard,1))
+    write(root/'setup.yml','services:\n  caddy:\n    volumes:\n      - ./setup.Caddyfile:/etc/caddy/Caddyfile:ro\n')
+    compose(root,'-f','setup.yml','up','-d','--pull','never','--force-recreate','caddy')
+    https([host])
+    # Verify the running proxy before allowing a reset.
+    if run('curl','-sS','--max-time','10','--noproxy','*',
+           '--resolve',host+':443:127.0.0.1','https://'+host+'/',capture=True)!='Private setup':
+        raise ValueError('Не удалось подтвердить защиту регистрации.')
+    return 'https://'+host+path
+
+def backup_admin_reset(root):
+    with tempfile.NamedTemporaryFile(dir=root) as dump:
+        subprocess.run(['docker','exec','remnawave-db','pg_dump','-U','postgres',
+                        '-Fc','postgres'],stdout=dump,check=True)
+        if os.fstat(dump.fileno()).st_size == 0:
+            raise ValueError('Не удалось создать копию базы.')
+        os.fsync(dump.fileno())
+        target=root/('before-reset-'+secrets.token_hex(6)+'.dump')
+        os.link(dump.name,target)
+    print('Резервная копия базы:',target,flush=True)
+
+def first_admin(root,state,up):
     status=api('auth/status')
-    registering=status['isRegisterAllowed']
+    reset=state.get('reset_admin',False)
+    pending=root/'.registering'
+    if reset and state['external']:
+        raise ValueError('Сброс поддерживается только со встроенным Caddy.')
+    if status['isRegisterAllowed'] and (root/'.initialized').exists() and not pending.exists():
+        raise ValueError('Нет администратора в ранее настроенной базе. Проверьте подключение.')
+    if reset and not status['isRegisterAllowed']:
+        backup_admin_reset(root)
+    if status['isRegisterAllowed'] or reset:
+        if state['external']:
+            link='https://'+state['panel']
+            print('Ограничьте доступ к регистрации своим IP на внешнем прокси.')
+        else:
+            link=setup_proxy(root,state)
+        write(pending,'ok')
+        if reset and not status['isRegisterAllowed']:
+            print('Выберите Reset superadmin. Подтверждение удалит администратора и его passkeys.',flush=True)
+            try:
+                run('docker','exec','-it',PANEL,'cli')
+            finally:
+                status=api('auth/status')
+                if status['isLoginAllowed']:
+                    compose(root,*up,'caddy')
+                    pending.unlink()
+                    for name in ('setup.yml','setup.Caddyfile'):
+                        (root/name).unlink(missing_ok=True)
+            if not status['isRegisterAllowed']:
+                raise ValueError('Сброс не выполнен.')
+        print('Откройте личную ссылку и задайте логин и пароль администратора. '
+              'Не пересылайте ссылку.\n'+link,flush=True)
+        while status['isRegisterAllowed']:
+            time.sleep(3)
+            status=api('auth/status')
+    if not status['isLoginAllowed']:
+        raise ValueError('Вход отключён. Проверьте состояние панели.')
+    write(root/'.initialized','ok')
+    if pending.exists():
+        if not state['external']:
+            compose(root,*up,'caddy')
+            for name in ('setup.yml','setup.Caddyfile'):
+                (root/name).unlink(missing_ok=True)
+        pending.unlink()
+        (root/'admin.json').unlink(missing_ok=True)
+        print('Регистрация завершена.')
+
+def bootstrap(root,state):
     subfile=root/'subscription.env'
     need_sub=state['sub'] and not subfile.stat().st_size
     need_node=state['address'] and not (root/'.node-created').exists() and not (root/'node.json').exists()
-    if registering and (root/'.initialized').exists():
-        raise ValueError('Нет администратора в ранее настроенной базе. Проверьте подключение.')
-    if not registering and not need_sub and not need_node:
+    if not need_sub and not need_node:
         return
-    credentials=json.loads((root/'admin.json').read_text())
-    token=api('auth/register' if registering else 'auth/login',credentials)['accessToken']
+    print('Для настройки подписок или ноды подтвердите вход. Данные не сохраняются.')
+    if not sys.stdin.isatty():
+        raise ValueError('Продолжите в интерактивном терминале через bash install.sh panel.')
+    token=api('auth/login',{'username':input('Логин администратора: ').strip(),
+                            'password':getpass.getpass('Пароль: ')})['accessToken']
     if need_sub:
         issued=api('tokens',{'name':'Wardwave subscription','expiresInDays':365,'scopes':SCOPES},token)
         jwt=issued['token']
@@ -482,8 +568,8 @@ def deploy(root,state):
                          'После устранения причины повторите установку с параметром panel. '
                          'Сохраните каталог и тома Docker.') from None
     ready(API_PORT)
+    first_admin(root,state,up)
     bootstrap(root,state)
-    write(root/'.initialized','ok')
     if state['sub']:
         compose(root,*up,SUB)
     if not state['external']:
@@ -492,7 +578,6 @@ def deploy(root,state):
     else:
         print('Внешний HTTPS-прокси: панель 127.0.0.1:3000'+(', подписки 127.0.0.1:3010' if state['sub'] else ''))
     print('Панель: https://'+state['panel'])
-    print('Первоначальные данные входа:',root/'admin.json')
     if state['sub']:
         print('Подписки: https://'+state['sub']+' (срок токена — 365 дней)')
     if state['address'] and (root/'node.json').exists():
@@ -508,6 +593,7 @@ def main():
     parser.add_argument('--node-file',type=Path,help='Файл node.json с сервера панели')
     parser.add_argument('--shape',help='Выделенный сетевой интерфейс WardNode')
     parser.add_argument('--external-proxy',action='store_true',help='Использовать существующий HTTPS-прокси')
+    parser.add_argument('--reset-admin',action='store_true',help='Повторная регистрация через встроенный Caddy')
     parser.add_argument('--diagnose',action='store_true',help='Показать состояние панели без изменений')
     parser.add_argument('--plan',action='store_true',help='Проверить конфигурацию без установки')
     args=parser.parse_args()
@@ -515,6 +601,8 @@ def main():
         parser.error('Для установки нужен Python 3.9 или новее.')
     if not args.plan and os.geteuid()!=0:
         parser.error('Запустите от root или используйте --plan.')
+    if args.reset_admin and (args.role!='panel' or args.plan or args.diagnose or not sys.stdin.isatty()):
+        parser.error('Сброс доступен в терминале через panel --reset-admin.')
     if args.diagnose:
         if args.role != 'panel' or args.plan:
             parser.error('Используйте panel --diagnose')
@@ -546,9 +634,15 @@ def main():
             if not (root/name).is_file():
                 raise ValueError('Восстановите файл '+str(root/name)+' из копии.')
         print('Продолжаю с сохранёнными настройками:',root)
+        if args.reset_admin:
+            if not (root/'.initialized').exists() or state['external']:
+                parser.error('Требуется настроенная панель со встроенным Caddy.')
+            state['reset_admin']=True
         docker_setup()
         deploy(root,state)
         return
+    if args.reset_admin:
+        parser.error('Нет существующей установки.')
     state={'role':role,'external':args.external_proxy}
     if role=='panel':
         interactive=not args.domain
@@ -593,6 +687,8 @@ if __name__=='__main__':
         os.environ.pop(key,None)
     try:
         main()
+    except KeyboardInterrupt:
+        sys.exit(130)
     except (ValueError,OSError,KeyError,TypeError,EOFError,http.client.HTTPException,subprocess.CalledProcessError) as error:
         print('Установка остановлена:',error,file=sys.stderr)
         sys.exit(1)
