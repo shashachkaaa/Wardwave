@@ -28,6 +28,8 @@
 - [Миграция с Remnawave с сохранением данных и откатом](docs/migrate/remnawave.md)
 - [Установка новой панели Wardwave](docs/install/wardwave.md)
 
+[Backend](https://github.com/shashachkaaa/WardwaveBackend/blob/main/INSTALL.ru.md) · [Интерфейс](https://github.com/shashachkaaa/Wardwave-frontend/blob/main/INSTALL.ru.md) · [WardNode](https://github.com/shashachkaaa/WardNode/blob/main/INSTALL.ru.md) · [Страница подписок](https://github.com/shashachkaaa/Wardwave-subscription-page/blob/main/INSTALL.ru.md)
+
 <p align="center">
   <a href="https://github.com/remnawave/panel" target="_blank" rel="noopener noreferrer" >
     <img src="https://cdn.docs.rw/logos/gh_preview.png" alt="Remnawave screenshots" width="600" height="auto">

@@ -7,6 +7,8 @@ import InstallDocker from '/docs/partials/\_install_docker.md';
 
 # WardNode
 
+[Установка и миграция с Remnawave на русском](https://github.com/shashachkaaa/WardNode/blob/main/INSTALL.ru.md)
+
 WardNode is a lightweight container that includes Xray-core.
 
 :::note

@@ -8,6 +8,8 @@ slug: /install/remnawave-subscription-page
 
 # Subscription Page
 
+[Установка и миграция с Remnawave на русском](https://github.com/shashachkaaa/Wardwave-subscription-page/blob/main/INSTALL.ru.md)
+
 Remnawave Subscription Page is lightweight and secure way to hide your Remnawave Panel domain from end users. You can use it as a simple and beautiful subscription page for your users.
 
 ![Page screenshot](/install/subscription-page.webp)

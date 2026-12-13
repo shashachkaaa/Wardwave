@@ -7,6 +7,10 @@ sidebar_position: 1
 
 ## Проверьте совместимость
 
+Сначала перенесите панель и проверьте работу старых компонентов. Затем обновляйте страницу подписок и по одной ноде. Инструкции для каждого компонента доступны по ссылкам ниже.
+
+[Backend](https://github.com/shashachkaaa/WardwaveBackend/blob/main/INSTALL.ru.md) · [Интерфейс](https://github.com/shashachkaaa/Wardwave-frontend/blob/main/INSTALL.ru.md) · [WardNode](https://github.com/shashachkaaa/WardNode/blob/main/INSTALL.ru.md) · [Страница подписок](https://github.com/shashachkaaa/Wardwave-subscription-page/blob/main/INSTALL.ru.md)
+
 Пример рассчитан на стандартную установку Compose в `/opt/remnawave` с одним `docker-compose.yml`, файлом `.env`, сервисами `remnawave`, `remnawave-db`, `remnawave-redis` и локальной базой из `POSTGRES_DB`. Команды выполняйте в одной сессии Bash с правами на Docker. При внешней БД, нескольких экземплярах или отдельных воркерах согласуйте резервирование и переключение всех подключений с администратором БД.
 
 ```bash
