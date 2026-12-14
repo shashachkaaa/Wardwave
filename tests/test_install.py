@@ -41,13 +41,16 @@ class Installer(unittest.TestCase):
         empty=dict(isRegisterAllowed=True,isLoginAllowed=False)
         active=dict(isRegisterAllowed=False,isLoginAllowed=True)
         status=Mock(side_effect=[empty,active,active])
-        proxy=Mock(return_value='https://panel.example.org/setup-test')
-        with patch.dict(installer,api=status,compose=Mock(),setup_proxy=proxy), patch('time.sleep'):
+        compose=Mock()
+        with patch.dict(installer,api=status,compose=compose,https=Mock()), patch('time.sleep'), patch('builtins.print') as output:
             for _ in range(2):
                 installer['first_admin'](self.root,self.state,())
         self.assertTrue((self.root/'.initialized').exists())
         self.assertFalse((self.root/'.registering').exists())
-        proxy.assert_called_once()
+        compose.assert_called_once_with(self.root,'caddy')
+        self.assertIn('https://panel.example.org',str(output.call_args_list))
+        self.assertNotIn('/setup-',str(output.call_args_list))
+        self.assertNotIn('wwsetup',(self.root/'Caddyfile').read_text())
         self.assertTrue(all(c.args==('auth/status',) for c in status.call_args_list))
 
     def test_reset_uses_running_stack(self):
@@ -76,13 +79,12 @@ class Installer(unittest.TestCase):
         empty=dict(isRegisterAllowed=True,isLoginAllowed=False)
         actions=[]
         def proxy(*args):
-            actions.append('guard')
-            return 'https://panel.example.org/setup-test'
+            actions.append('https')
         with patch.dict(installer,api=Mock(side_effect=[active,empty,active]),compose=Mock(),
-                        setup_proxy=proxy,backup_admin_reset=lambda root:actions.append("backup"),
+                        https=proxy,backup_admin_reset=lambda root:actions.append("backup"),
                         run=lambda *args:actions.append(args[-1])), patch('time.sleep'):
             installer['first_admin'](self.root,self.state,())
-        self.assertEqual(actions,['backup','guard','--reset-admin'])
+        self.assertEqual(actions,['backup','https','--reset-admin'])
         self.assertFalse((self.root/'.registering').exists())
 
     def test_cli_install(self):
@@ -104,11 +106,11 @@ class Installer(unittest.TestCase):
         empty=dict(isRegisterAllowed=True,isLoginAllowed=False)
         self.state['reset_admin']=True
         (self.root/'.initialized').touch()
-        link='https://panel.example.org/setup-private'
+        link='https://panel.example.org'
         for completed in (True,False):
             status=Mock(side_effect=[active,empty if completed else active,active])
             compose=Mock()
-            with patch.dict(installer,api=status,compose=compose,setup_proxy=Mock(return_value=link),
+            with patch.dict(installer,api=status,compose=compose,https=Mock(),
                             backup_admin_reset=Mock(),run=Mock(side_effect=KeyboardInterrupt)), \
                     patch('time.sleep'), patch('builtins.print') as output:
                 if completed:
@@ -128,9 +130,9 @@ class Installer(unittest.TestCase):
         empty=dict(isRegisterAllowed=True,isLoginAllowed=False)
         api=Mock(side_effect=[empty,{'accessToken':'private-token'},active])
         password='Aa0'*8
-        proxy=Mock(return_value='private-link')
+        proxy=Mock()
         compose=Mock()
-        with patch.dict(installer,api=api,setup_proxy=proxy,compose=compose), \
+        with patch.dict(installer,api=api,https=proxy,compose=compose), \
                 patch('builtins.input',return_value='owner'),patch('builtins.print') as output, \
                 patch('getpass.getpass',side_effect=['short',password,'oops',password,password]):
             installer['first_admin'](self.root,self.state,())
@@ -138,7 +140,7 @@ class Installer(unittest.TestCase):
         self.assertEqual(api.call_args_list[1].args,('auth/register',dict(username='owner',password=password)))
         compose.assert_called_once_with(self.root,'caddy')
         self.assertFalse((self.root/'.registering').exists())
-        for secret in (password,'private-token','private-link'):
+        for secret in (password,'private-token'):
             self.assertNotIn(secret,str(output.call_args_list))
 
     def test_terminal_registration_requires_pending_and_open(self):
@@ -148,7 +150,7 @@ class Installer(unittest.TestCase):
             if active:
                 (self.root/'.registering').touch()
             api=Mock(return_value=dict(isRegisterAllowed=not active,isLoginAllowed=active))
-            with patch.dict(installer,api=api,setup_proxy=proxy),self.assertRaises(ValueError):
+            with patch.dict(installer,api=api,https=proxy),self.assertRaises(ValueError):
                 installer['first_admin'](self.root,self.state,())
             api.assert_called_once_with('auth/status')
         proxy.assert_not_called()
@@ -159,15 +161,32 @@ class Installer(unittest.TestCase):
             with self.assertRaises(ValueError):
                 installer['first_admin'](self.root,self.state,())
 
-    def test_setup_proxy(self):
+    def test_migrate_private_setup(self):
         installer['panel_files'](self.root,self.state)
         original=(self.root/'Caddyfile').read_bytes()
-        with patch.dict(installer,compose=lambda *args:None,https=lambda *args:None,
-                        run=lambda *a,**kw:'Private setup'):
-            link=installer['setup_proxy'](self.root,self.state)
-        self.assertIn(link.split('/')[-1],(self.root/'setup.Caddyfile').read_text())
-        self.assertEqual(original,(self.root/'Caddyfile').read_bytes())
-        installer['compose'](self.root,'-f','setup.yml','config','--quiet')
+        active=dict(isRegisterAllowed=False,isLoginAllowed=True)
+        empty=dict(isRegisterAllowed=True,isLoginAllowed=False)
+        files=[self.root/name for name in ('setup.yml','setup.Caddyfile')]
+        for initial in (empty,active):
+            for path in files:
+                path.touch()
+            (self.root/'.registering').touch()
+            compose=Mock()
+            with patch.dict(installer,api=Mock(side_effect=[initial,active]),compose=compose,
+                            https=Mock()), patch('time.sleep'):
+                installer['first_admin'](self.root,self.state,('up','-d'))
+            compose.assert_called_once_with(self.root,'up','-d','--force-recreate','caddy')
+            self.assertFalse(any(path.exists() for path in files))
+            self.assertEqual(original,(self.root/'Caddyfile').read_bytes())
+
+    def test_external_registration(self):
+        self.state['external']=True
+        status=Mock(side_effect=[dict(isRegisterAllowed=True,isLoginAllowed=False),
+                                 dict(isRegisterAllowed=False,isLoginAllowed=True)])
+        compose=Mock()
+        with patch.dict(installer,api=status,compose=compose),patch('time.sleep'):
+            installer['first_admin'](self.root,self.state,())
+        compose.assert_not_called()
 
     def test_bootstrap(self):
         installer['panel_files'](self.root, self.state)

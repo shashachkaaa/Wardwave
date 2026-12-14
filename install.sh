@@ -6,7 +6,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export WARDWAVE_INSTALLER="${BASH_SOURCE[0]}"
 if [[ ${BASH_SOURCE[0]##*/} == wardwave ]]; then
     if [[ $# == 0 ]]; then
-        # The managed menu returns 42 to request a protected administrator reset.
+        # The managed menu returns 42 to request an administrator reset with backup.
         echo 'Для сброса на старой версии панели выйдите из меню и запустите wardwave --reset-admin.' >&2
         code=0
         docker exec -it remnawave cli --managed || code=$?
@@ -290,36 +290,6 @@ def api(route, data=None, token=None, service=False):
     finally:
         conn.close()
 
-def setup_proxy(root,state):
-    host=domain(state['panel'])
-    original=(root/'Caddyfile').read_text()
-    prefix=host+' {\n\treverse_proxy remnawave:3000 {'
-    if not original.startswith(prefix):
-        raise ValueError('Изменён Caddyfile. Проверьте конфигурацию вручную.')
-    key=secrets.token_hex(32)
-    path='/setup-'+key
-    guard=f"""    route {{
-        handle {path} {{
-            header Set-Cookie "__Host-wwsetup={key}; Path=/; Secure; HttpOnly; SameSite=Lax"
-            header Cache-Control "no-store"
-            header Referrer-Policy "no-referrer"
-            header Location /
-            respond 303
-        }}
-        @locked not header Cookie *__Host-wwsetup={key}*
-        respond @locked "Private setup" 403
-    }}
-"""
-    write(root/'setup.Caddyfile',original.replace(host+' {\n',host+' {\n'+guard,1))
-    write(root/'setup.yml','services:\n  caddy:\n    volumes:\n      - ./setup.Caddyfile:/etc/caddy/Caddyfile:ro\n')
-    compose(root,'-f','setup.yml','up','-d','--pull','never','--force-recreate','caddy')
-    https([host])
-    # Verify the running proxy before allowing a reset.
-    if run('curl','-sS','--max-time','10','--noproxy','*',
-           '--resolve',host+':443:127.0.0.1','https://'+host+'/',capture=True)!='Private setup':
-        raise ValueError('Не удалось подтвердить защиту регистрации.')
-    return 'https://'+host+path
-
 def backup_admin_reset(root):
     print('Создаю резервную копию PostgreSQL (до 5 минут)…',flush=True)
     with tempfile.NamedTemporaryFile(dir=root) as dump:
@@ -375,13 +345,20 @@ def first_admin(root,state,up):
         raise ValueError('Нет администратора в ранее настроенной базе. Проверьте подключение.')
     if reset and not status['isRegisterAllowed']:
         backup_admin_reset(root)
-    if status['isRegisterAllowed'] or reset:
-        if state['external']:
-            link='https://'+state['panel']
-            print('Ограничьте доступ к регистрации своим IP на внешнем прокси.')
-        else:
-            link=setup_proxy(root,state)
+    registering=status['isRegisterAllowed'] or reset
+    if registering:
+        print('Пока нет администратора, его может создать любой посетитель панели. '
+              'Завершите регистрацию сразу.',flush=True)
         write(pending,'ok')
+    # Resume older installations with the regular Caddyfile, including after a lost SSH session.
+    legacy=[root/name for name in ('setup.yml','setup.Caddyfile') if (root/name).exists()]
+    if not state['external'] and (registering or legacy):
+        recreate=['--force-recreate'] if legacy else []
+        compose(root,*up,*recreate,'caddy')
+        https([state['panel']])
+        for path in legacy:
+            path.unlink()
+    if registering:
         if reset and not status['isRegisterAllowed']:
             print('Подтверждение удалит администратора и его passkeys. В старом меню выберите Reset superadmin. '
                   'Если после сообщения об успешном сбросе CLI зависнет, нажмите Ctrl+C один раз.',flush=True)
@@ -393,10 +370,7 @@ def first_admin(root,state,up):
             status=api('auth/status')
             if not status['isRegisterAllowed']:
                 if status['isLoginAllowed']:
-                    compose(root,*up,'caddy')
                     pending.unlink()
-                    for name in ('setup.yml','setup.Caddyfile'):
-                        (root/name).unlink(missing_ok=True)
                 raise ValueError('Сброс не выполнен.')
         if terminal:
             register_in_terminal()
@@ -404,8 +378,7 @@ def first_admin(root,state,up):
             if status['isRegisterAllowed']:
                 raise ValueError('Панель не подтвердила завершение регистрации.')
         else:
-            print('Откройте личную ссылку и задайте логин и пароль администратора. '
-                  'Не пересылайте ссылку.\n'+link,flush=True)
+            print('Создайте администратора на странице панели: https://'+state['panel'],flush=True)
             while status['isRegisterAllowed']:
                 time.sleep(3)
                 status=api('auth/status')
@@ -413,10 +386,6 @@ def first_admin(root,state,up):
         raise ValueError('Вход отключён. Проверьте состояние панели.')
     write(root/'.initialized','ok')
     if pending.exists():
-        if not state['external']:
-            compose(root,*up,'caddy')
-            for name in ('setup.yml','setup.Caddyfile'):
-                (root/name).unlink(missing_ok=True)
         pending.unlink()
         (root/'admin.json').unlink(missing_ok=True)
         print('Регистрация завершена.')
