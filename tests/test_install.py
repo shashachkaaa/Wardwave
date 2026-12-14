@@ -1,10 +1,11 @@
 """Offline checks. Requires Python 3 and the Docker Compose CLI, no daemon."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'install.sh'
 source = SCRIPT.read_text().split("<<'PYTHON'\n", 1)[1].split('\nPYTHON\n', 1)[0]
@@ -53,7 +54,7 @@ class Installer(unittest.TestCase):
         from unittest.mock import Mock
         admin=Mock()
         docker=Mock(side_effect=[(str(self.root)+' true\n')*2,'volume'])
-        with patch.dict(installer,run=docker,first_admin=admin):
+        with patch.dict(installer,run=docker,first_admin=admin,install_cli=Mock()):
             installer['reset_running_panel'](self.root,self.state)
         admin.assert_called_once()
         self.assertEqual([c.args[1] for c in docker.call_args_list],['inspect','volume'])
@@ -81,8 +82,43 @@ class Installer(unittest.TestCase):
                         setup_proxy=proxy,backup_admin_reset=lambda root:actions.append("backup"),
                         run=lambda *args:actions.append(args[-1])), patch('time.sleep'):
             installer['first_admin'](self.root,self.state,())
-        self.assertEqual(actions,['backup','guard','cli'])
+        self.assertEqual(actions,['backup','guard','--reset-admin'])
         self.assertFalse((self.root/'.registering').exists())
+
+    def test_cli_install(self):
+        target=self.root/'bin'/'wardwave'
+        with patch.dict(os.environ,WARDWAVE_INSTALLER=str(SCRIPT)):
+            for _ in range(2):
+                installer['install_cli'](target)
+                self.assertEqual(target.read_bytes(),SCRIPT.read_bytes())
+                self.assertTrue(os.access(target,os.X_OK))
+            help_text=subprocess.check_output([target,'--help'],text=True)
+            self.assertIn('--reset-admin',help_text)
+            target.write_text('other program')
+            with self.assertRaises(ValueError):
+                installer['install_cli'](target)
+            self.assertEqual(target.read_text(),'other program')
+
+    def test_reset_interrupt(self):
+        active=dict(isRegisterAllowed=False,isLoginAllowed=True)
+        empty=dict(isRegisterAllowed=True,isLoginAllowed=False)
+        self.state['reset_admin']=True
+        (self.root/'.initialized').touch()
+        link='https://panel.example.org/setup-private'
+        for completed in (True,False):
+            status=Mock(side_effect=[active,empty if completed else active,active])
+            compose=Mock()
+            with patch.dict(installer,api=status,compose=compose,setup_proxy=Mock(return_value=link),
+                            backup_admin_reset=Mock(),run=Mock(side_effect=KeyboardInterrupt)), \
+                    patch('time.sleep'), patch('builtins.print') as output:
+                if completed:
+                    installer['first_admin'](self.root,self.state,())
+                else:
+                    with self.assertRaisesRegex(ValueError,'Сброс не выполнен'):
+                        installer['first_admin'](self.root,self.state,())
+                self.assertEqual(link in str(output.call_args_list),completed)
+                self.assertFalse((self.root/'.registering').exists())
+                compose.assert_called_once_with(self.root,'caddy')
 
     def test_missing_admin_in_existing_database(self):
         (self.root/'.initialized').touch()

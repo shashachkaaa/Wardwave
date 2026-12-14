@@ -3,6 +3,18 @@
 set -euo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export WARDWAVE_INSTALLER="${BASH_SOURCE[0]}"
+if [[ ${BASH_SOURCE[0]##*/} == wardwave ]]; then
+    if [[ $# == 0 ]]; then
+        # The managed menu returns 42 to request a protected administrator reset.
+        echo 'Для сброса на старой версии панели выйдите из меню и запустите wardwave --reset-admin.' >&2
+        code=0
+        docker exec -it remnawave cli --managed || code=$?
+        if [[ $code != 42 ]]; then exit "$code"; fi
+        set -- --reset-admin
+    fi
+    set -- panel "$@"
+fi
 if ! command -v python3 >/dev/null; then
     if [[ $EUID != 0 || " $* " == *' --plan '* || " $* " == *' --help '* ]]; then
         echo 'Требуется Python 3.9+' >&2
@@ -201,6 +213,18 @@ def write(path, text):
         f.write(text)
     os.replace(f.name,path)
 
+def install_cli(target=Path('/usr/local/bin/wardwave')):
+    source=Path(os.environ['WARDWAVE_INSTALLER'])
+    if source == target:
+        return
+    if target.is_symlink() or (target.exists() and
+            (not target.is_file() or not target.read_bytes().startswith(b'#!/usr/bin/env bash\n# Wardwave installer.'))):
+        raise ValueError(f'{target} уже существует. Чужой файл сохранён.')
+    target.parent.mkdir(parents=True,exist_ok=True)
+    write(target,source.read_text())
+    target.chmod(0o755)
+    print('Wardwave Rescue CLI установлен. Команда: wardwave')
+
 def panel_files(root, state):
     panel, sub = state['panel'], state['sub']
     password = secrets.token_hex(32)
@@ -317,6 +341,7 @@ def reset_running_panel(root,state):
         raise ValueError('Проверьте, что панель и PostgreSQL запущены из '+str(root))
     print('Проверяю том PostgreSQL (до 20 секунд)…',flush=True)
     run('docker','volume','inspect','remnawave-db-data',capture=True,timeout=20)
+    install_cli()
     first_admin(root,state,('up','-d','--pull','never','--wait','--wait-timeout','240'))
     print('Панель: https://'+state['panel'])
 
@@ -339,17 +364,20 @@ def first_admin(root,state,up):
             link=setup_proxy(root,state)
         write(pending,'ok')
         if reset and not status['isRegisterAllowed']:
-            print('Выберите Reset superadmin. Подтверждение удалит администратора и его passkeys.',flush=True)
+            print('Подтверждение удалит администратора и его passkeys. В старом меню выберите Reset superadmin. '
+                  'Если после сообщения об успешном сбросе CLI зависнет, нажмите Ctrl+C один раз.',flush=True)
             try:
-                run('docker','exec','-it',PANEL,'cli')
-            finally:
-                status=api('auth/status')
+                run('docker','exec','-it',PANEL,'cli','--reset-admin')
+            except (KeyboardInterrupt,subprocess.CalledProcessError,OSError) as exc:
+                # Older images can leave the Redis connection open after deletion.
+                print('CLI прерван.',exc,'Проверяю, завершился ли сброс…',flush=True)
+            status=api('auth/status')
+            if not status['isRegisterAllowed']:
                 if status['isLoginAllowed']:
                     compose(root,*up,'caddy')
                     pending.unlink()
                     for name in ('setup.yml','setup.Caddyfile'):
                         (root/name).unlink(missing_ok=True)
-            if not status['isRegisterAllowed']:
                 raise ValueError('Сброс не выполнен.')
         print('Откройте личную ссылку и задайте логин и пароль администратора. '
               'Не пересылайте ссылку.\n'+link,flush=True)
@@ -585,6 +613,7 @@ def deploy(root,state):
                          'После устранения причины повторите установку с параметром panel. '
                          'Сохраните каталог и тома Docker.') from None
     ready(API_PORT)
+    install_cli()
     first_admin(root,state,up)
     bootstrap(root,state)
     if state['sub']:
@@ -610,6 +639,7 @@ def main():
     parser.add_argument('--node-file',type=Path,help='Файл node.json с сервера панели')
     parser.add_argument('--shape',help='Выделенный сетевой интерфейс WardNode')
     parser.add_argument('--external-proxy',action='store_true',help='Использовать существующий HTTPS-прокси')
+    parser.add_argument('--install-cli',action='store_true',help='Только установить команду wardwave для существующей панели')
     parser.add_argument('--reset-admin',action='store_true',help='Повторная регистрация через встроенный Caddy')
     parser.add_argument('--diagnose',action='store_true',help='Показать состояние панели без изменений')
     parser.add_argument('--plan',action='store_true',help='Проверить конфигурацию без установки')
@@ -618,6 +648,8 @@ def main():
         parser.error('Для установки нужен Python 3.9 или новее.')
     if not args.plan and os.geteuid()!=0:
         parser.error('Запустите от root или используйте --plan.')
+    if args.install_cli and (args.role!='panel' or args.plan or args.diagnose or args.reset_admin):
+        parser.error('Используйте panel --install-cli')
     if args.reset_admin and (args.role!='panel' or args.plan or args.diagnose or not sys.stdin.isatty()):
         parser.error('Сброс доступен в терминале через panel --reset-admin.')
     if args.diagnose:
@@ -651,6 +683,9 @@ def main():
             if not (root/name).is_file():
                 raise ValueError('Восстановите файл '+str(root/name)+' из копии.')
         print('Продолжаю с сохранёнными настройками:',root)
+        if args.install_cli:
+            install_cli()
+            return
         if args.reset_admin:
             if not (root/'.initialized').exists() or state['external']:
                 parser.error('Требуется настроенная панель со встроенным Caddy.')
@@ -660,7 +695,7 @@ def main():
         docker_setup()
         deploy(root,state)
         return
-    if args.reset_admin:
+    if args.reset_admin or args.install_cli:
         parser.error('Нет существующей установки.')
     state={'role':role,'external':args.external_proxy}
     if role=='panel':
