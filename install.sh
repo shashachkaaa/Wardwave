@@ -332,8 +332,8 @@ def backup_admin_reset(root):
         os.link(dump.name,target)
     print('Резервная копия базы:',target,flush=True)
 
-def reset_running_panel(root,state):
-    # A reset only needs the existing services. Never restart the database or API.
+def manage_running_panel(root,state):
+    # Admin recovery only needs the existing services. Never restart the database or API.
     print('Проверяю Docker и работающую панель (до 20 секунд)…',flush=True)
     fmt='{{index .Config.Labels "com.docker.compose.project.working_dir"}} {{.State.Running}}'
     result=run('docker','inspect','--format',fmt,PANEL,'remnawave-db',capture=True,timeout=20)
@@ -345,11 +345,30 @@ def reset_running_panel(root,state):
     first_admin(root,state,('up','-d','--pull','never','--wait','--wait-timeout','240'))
     print('Панель: https://'+state['panel'])
 
+def register_in_terminal():
+    username=input('Новый логин администратора: ').strip()
+    if not username:
+        raise ValueError('Укажите логин.')
+    print('Минимум 24 символа, заглавная и строчная латинские буквы и цифра. Ввод скрыт.')
+    while True:
+        password=getpass.getpass('Новый пароль: ')
+        if len(password)<24 or not all(re.search(pattern,password) for pattern in ('[a-z]','[A-Z]','[0-9]')):
+            print('Пароль не соответствует требованиям. Повторите ввод.')
+            continue
+        if password==getpass.getpass('Повторите пароль: '):
+            break
+        print('Пароли не совпадают. Повторите ввод.')
+    api('auth/register',{'username':username,'password':password})
+
 def first_admin(root,state,up):
     print('Запрашиваю статус регистрации у панели (до 30 секунд)…',flush=True)
     status=api('auth/status')
     reset=state.get('reset_admin',False)
     pending=root/'.registering'
+    terminal=state.get('register_admin',False)
+    if terminal and (reset or state['external'] or not pending.is_file() or
+                     not status['isRegisterAllowed'] or status['isLoginAllowed']):
+        raise ValueError('Нет открытой регистрации через встроенный Caddy. Учётные записи не изменены.')
     if reset and state['external']:
         raise ValueError('Сброс поддерживается только со встроенным Caddy.')
     if status['isRegisterAllowed'] and (root/'.initialized').exists() and not pending.exists():
@@ -379,11 +398,17 @@ def first_admin(root,state,up):
                     for name in ('setup.yml','setup.Caddyfile'):
                         (root/name).unlink(missing_ok=True)
                 raise ValueError('Сброс не выполнен.')
-        print('Откройте личную ссылку и задайте логин и пароль администратора. '
-              'Не пересылайте ссылку.\n'+link,flush=True)
-        while status['isRegisterAllowed']:
-            time.sleep(3)
+        if terminal:
+            register_in_terminal()
             status=api('auth/status')
+            if status['isRegisterAllowed']:
+                raise ValueError('Панель не подтвердила завершение регистрации.')
+        else:
+            print('Откройте личную ссылку и задайте логин и пароль администратора. '
+                  'Не пересылайте ссылку.\n'+link,flush=True)
+            while status['isRegisterAllowed']:
+                time.sleep(3)
+                status=api('auth/status')
     if not status['isLoginAllowed']:
         raise ValueError('Вход отключён. Проверьте состояние панели.')
     write(root/'.initialized','ok')
@@ -639,8 +664,10 @@ def main():
     parser.add_argument('--node-file',type=Path,help='Файл node.json с сервера панели')
     parser.add_argument('--shape',help='Выделенный сетевой интерфейс WardNode')
     parser.add_argument('--external-proxy',action='store_true',help='Использовать существующий HTTPS-прокси')
-    parser.add_argument('--install-cli',action='store_true',help='Только установить команду wardwave для существующей панели')
-    parser.add_argument('--reset-admin',action='store_true',help='Повторная регистрация через встроенный Caddy')
+    actions=parser.add_mutually_exclusive_group()
+    actions.add_argument('--register-admin',action='store_true',help='Завершить открытую регистрацию в терминале')
+    actions.add_argument('--install-cli',action='store_true',help='Только установить команду wardwave для существующей панели')
+    actions.add_argument('--reset-admin',action='store_true',help='Повторная регистрация через встроенный Caddy')
     parser.add_argument('--diagnose',action='store_true',help='Показать состояние панели без изменений')
     parser.add_argument('--plan',action='store_true',help='Проверить конфигурацию без установки')
     args=parser.parse_args()
@@ -650,8 +677,8 @@ def main():
         parser.error('Запустите от root или используйте --plan.')
     if args.install_cli and (args.role!='panel' or args.plan or args.diagnose or args.reset_admin):
         parser.error('Используйте panel --install-cli')
-    if args.reset_admin and (args.role!='panel' or args.plan or args.diagnose or not sys.stdin.isatty()):
-        parser.error('Сброс доступен в терминале через panel --reset-admin.')
+    if (args.reset_admin or args.register_admin) and (args.role!='panel' or args.plan or args.diagnose or not sys.stdin.isatty()):
+        parser.error('Для управления администратором запустите panel в интерактивном терминале.')
     if args.diagnose:
         if args.role != 'panel' or args.plan:
             parser.error('Используйте panel --diagnose')
@@ -686,16 +713,17 @@ def main():
         if args.install_cli:
             install_cli()
             return
-        if args.reset_admin:
-            if not (root/'.initialized').exists() or state['external']:
+        if args.reset_admin or args.register_admin:
+            if (args.reset_admin and not (root/'.initialized').exists()) or state['external']:
                 parser.error('Требуется настроенная панель со встроенным Caddy.')
-            state['reset_admin']=True
-            reset_running_panel(root,state)
+            state['reset_admin']=args.reset_admin
+            state['register_admin']=args.register_admin
+            manage_running_panel(root,state)
             return
         docker_setup()
         deploy(root,state)
         return
-    if args.reset_admin or args.install_cli:
+    if args.reset_admin or args.register_admin or args.install_cli:
         parser.error('Нет существующей установки.')
     state={'role':role,'external':args.external_proxy}
     if role=='panel':

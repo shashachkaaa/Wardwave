@@ -55,7 +55,7 @@ class Installer(unittest.TestCase):
         admin=Mock()
         docker=Mock(side_effect=[(str(self.root)+' true\n')*2,'volume'])
         with patch.dict(installer,run=docker,first_admin=admin,install_cli=Mock()):
-            installer['reset_running_panel'](self.root,self.state)
+            installer['manage_running_panel'](self.root,self.state)
         admin.assert_called_once()
         self.assertEqual([c.args[1] for c in docker.call_args_list],['inspect','volume'])
         self.assertTrue(all(c.kwargs['timeout']==20 for c in docker.call_args_list))
@@ -65,7 +65,7 @@ class Installer(unittest.TestCase):
         admin=Mock()
         with patch.dict(installer,run=Mock(return_value='/other true'),first_admin=admin):
             with self.assertRaises(ValueError):
-                installer['reset_running_panel'](self.root,self.state)
+                installer['manage_running_panel'](self.root,self.state)
         admin.assert_not_called()
 
     def test_reset_after_proxy_only(self):
@@ -119,6 +119,39 @@ class Installer(unittest.TestCase):
                 self.assertEqual(link in str(output.call_args_list),completed)
                 self.assertFalse((self.root/'.registering').exists())
                 compose.assert_called_once_with(self.root,'caddy')
+
+    def test_terminal_registration(self):
+        self.state['register_admin']=True
+        (self.root/'.registering').touch()
+        (self.root/'.initialized').touch()
+        active=dict(isRegisterAllowed=False,isLoginAllowed=True)
+        empty=dict(isRegisterAllowed=True,isLoginAllowed=False)
+        api=Mock(side_effect=[empty,{'accessToken':'private-token'},active])
+        password='Aa0'*8
+        proxy=Mock(return_value='private-link')
+        compose=Mock()
+        with patch.dict(installer,api=api,setup_proxy=proxy,compose=compose), \
+                patch('builtins.input',return_value='owner'),patch('builtins.print') as output, \
+                patch('getpass.getpass',side_effect=['short',password,'oops',password,password]):
+            installer['first_admin'](self.root,self.state,())
+        proxy.assert_called_once()
+        self.assertEqual(api.call_args_list[1].args,('auth/register',dict(username='owner',password=password)))
+        compose.assert_called_once_with(self.root,'caddy')
+        self.assertFalse((self.root/'.registering').exists())
+        for secret in (password,'private-token','private-link'):
+            self.assertNotIn(secret,str(output.call_args_list))
+
+    def test_terminal_registration_requires_pending_and_open(self):
+        self.state['register_admin']=True
+        proxy=Mock()
+        for active in (False,True):
+            if active:
+                (self.root/'.registering').touch()
+            api=Mock(return_value=dict(isRegisterAllowed=not active,isLoginAllowed=active))
+            with patch.dict(installer,api=api,setup_proxy=proxy),self.assertRaises(ValueError):
+                installer['first_admin'](self.root,self.state,())
+            api.assert_called_once_with('auth/status')
+        proxy.assert_not_called()
 
     def test_missing_admin_in_existing_database(self):
         (self.root/'.initialized').touch()
